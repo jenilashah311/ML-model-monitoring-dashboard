@@ -1,0 +1,91 @@
+# ML Model Monitoring Dashboard - Full stack
+# Run from project root: docker-compose -f docker/docker-compose.yml up --build
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: ml_monitoring
+    ports:
+      # Use 5433 on host to avoid clashing with local PostgreSQL on 5432
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  init_db:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/ml_monitoring
+    command: ["python", "scripts/init_db.py"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/ml_monitoring
+    ports:
+      - "8000:8000"
+    command: ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    depends_on:
+      - init_db
+
+  monitoring_worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/ml_monitoring
+      METRICS_PORT: "9090"
+      MONITORING_INTERVAL_SEC: "30"
+    ports:
+      - "9090:9090"
+    command: ["python", "monitoring/run_worker.py"]
+    depends_on:
+      - init_db
+    restart: on-failure
+
+  prometheus:
+    image: prom/prometheus:v2.47.0
+    ports:
+      - "9091:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    depends_on:
+      - monitoring_worker
+
+  grafana:
+    image: grafana/grafana:10.2.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SERVER_HTTP_PORT: 3000
+    ports:
+      - "3002:3000"   # Use 3002 to avoid conflict with other apps on 3000
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ../dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./grafana provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      - prometheus
+
+volumes:
+  pgdata:
+  grafana_data:
